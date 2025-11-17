@@ -37,13 +37,21 @@ class Episode:
         }
 
 def extract_movie_references(description):
-    movie_pattern = r'([A-Z][A-Za-z\s\']+(?:\d{4})?)(?:\s*\((\d{4})\))?'
+    if not description:
+        return []
+
+    movie_pattern = r'\b([A-Z][\w\s\':,-]+?)(?:\s\((\d{4})\))?\b'
     matches = re.finditer(movie_pattern, description)
     
     references = []
     for match in matches:
         title = match.group(1).strip()
         year = int(match.group(2)) if match.group(2) else None
+
+        # Filter out common non-movie phrases that match the pattern
+        if title.lower() in ['top', 'the film vault', 'tfv patreon', 'loaded for bear', 'attys antiques', 'baldywood newsletter', 'comedy confessional']:
+            continue
+
         context = description[max(0, match.start() - 50):min(len(description), match.end() + 50)]
         
         references.append(MovieReference(
@@ -57,72 +65,58 @@ def extract_movie_references(description):
 def fetch_podcast_feed():
     url = "https://feeds.feedburner.com/TheFilmVault"
     try:
-        with urllib.request.urlopen(url) as response:
+        with urllib.request.urlopen(url, timeout=10) as response:
             content = response.read()
             print("Feed content received (first 200 chars):", content[:200])
             feed = ElementTree.fromstring(content)
             print("Root tag:", feed.tag)
             print("Child tags:", [child.tag for child in feed[:5]])
             return feed
+    except urllib.error.URLError as e:
+        print(f"Error fetching feed: {e.reason}")
+        return None
+    except ElementTree.ParseError as e:
+        print(f"Error parsing XML: {e}")
+        return None
     except Exception as e:
-        print(f"Error fetching feed: {str(e)}")
-        raise
+        print(f"An unexpected error occurred: {str(e)}")
+        return None
 
 def parse_episodes(feed):
     episodes = []
-    # Try Atom first
-    namespaces = [
-        '{http://www.w3.org/2005/Atom}',
-        '{http://purl.org/atom/ns#}',
-        ''  # Try without namespace
-    ]
-    found = False
-    for ns in namespaces:
-        entries = feed.findall(f'.//{ns}entry')
-        if entries:
-            print(f"Found {len(entries)} entries with namespace {ns}")
-            for item in entries:
-                try:
-                    title = item.find(f'{ns}title').text
-                    published = datetime.strptime(
-                        item.find(f'{ns}published').text,
-                        '%Y-%m-%dT%H:%M:%S%z'
-                    )
-                    description = item.find(f'{ns}content').text
-                    link = item.find(f'{ns}link').get('href')
-                    print(f"Processing episode: {title}")
-                    movie_refs = extract_movie_references(description)
-                    episode = Episode(title, published, description, link, movie_refs)
-                    episodes.append(episode)
-                except Exception as e:
-                    print(f"Error processing entry: {str(e)}")
-                    continue
-            found = True
-            break
-    # If not found, try RSS 2.0
-    if not found:
-        print("Trying RSS 2.0 parsing...")
-        channel = feed.find('channel')
-        if channel is not None:
-            items = channel.findall('item')
-            print(f"Found {len(items)} items in RSS channel.")
-            for item in items:
-                try:
-                    title = item.find('title').text
-                    pub_date = item.find('pubDate').text
-                    # Example: 'Fri, 17 May 2024 03:00:00 -0700'
-                    published = datetime.strptime(pub_date, '%a, %d %b %Y %H:%M:%S %z')
-                    description = item.find('description').text
-                    link = item.find('link').text
-                    print(f"Processing RSS episode: {title}")
-                    movie_refs = extract_movie_references(description)
-                    episode = Episode(title, published, description, link, movie_refs)
-                    episodes.append(episode)
-                except Exception as e:
-                    print(f"Error processing RSS item: {str(e)}")
-                    continue
-        else:
-            print("No <channel> tag found in feed.")
+    print("Trying RSS 2.0 parsing...")
+    channel = feed.find('channel')
+    if channel is not None:
+        items = channel.findall('item')
+        print(f"Found {len(items)} items in RSS channel.")
+        for item in items:
+            try:
+                title = item.find('title').text
+                pub_date = item.find('pubDate').text
+                published = None
+                if pub_date:
+                    if pub_date.endswith(' Z'):
+                        pub_date = pub_date[:-2] + '+0000'
+                    try:
+                        published = datetime.strptime(pub_date, '%a, %d %b %Y %H:%M:%S %z')
+                    except ValueError:
+                        published = datetime.strptime(pub_date, '%a, %d %b %Y %H:%M:%S %Z')
+
+                description_element = item.find('description')
+                description = description_element.text if description_element is not None else ""
+
+                link_element = item.find('link')
+                link = link_element.text if link_element is not None else ""
+
+                print(f"Processing RSS episode: {title}")
+                movie_refs = extract_movie_references(description)
+                episode = Episode(title, published, description, link, movie_refs)
+                episodes.append(episode)
+            except Exception as e:
+                print(f"Error processing RSS item: {str(e)}")
+                continue
+    else:
+        print("No <channel> tag found in feed.")
     if not episodes:
         print("No episodes found. Feed structure:")
         print(ElementTree.tostring(feed, encoding='unicode')[:500])
